@@ -1,0 +1,40 @@
+CARA MENJALANKAN APLIKASI BALLBOY APP
+====================================
+
+A. JALANKAN DI CHROME (PALING MUDAH)
+------------------------------------
+1. Buka PowerShell atau Terminal di VS Code.
+2. Ketik perintah ini lalu tekan Enter:
+
+   cd "C:\Users\admin\Desktop\proyek uas\ballboy_app"
+
+3. Ketik perintah ini lalu tekan Enter:
+
+   flutter run -d chrome
+
+4. Tunggu beberapa detik sampai Chrome terbuka otomatis.
+
+Catatan:
+- Kalau mau pakai Edge, ganti menjadi:
+  flutter run -d edge
+- Jangan jalankan dengan -d windows.
+
+
+B. JALANKAN DI HP ANDROID
+-------------------------
+1. Colokkan HP Android ke laptop dengan kabel USB (pastikan USB Debugging aktif).
+2. Buka PowerShell atau Terminal di VS Code.
+3. Ketik perintah ini lalu tekan Enter:
+
+   cd "C:\Users\admin\Desktop\proyek uas\ballboy_app"
+
+4. Ketik perintah ini lalu tekan Enter:
+
+   flutter run
+
+
+C. TOMBOL PENTING SAAT APLIKASI SEDANG JALAN
+--------------------------------------------
+- Tekan r  -> muat ulang cepat (setelah ubah kode tampilan)
+- Tekan R  -> mulai ulang aplikasi dari awal
+- Tekan q  -> mematikan aplikasi

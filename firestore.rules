@@ -1,0 +1,175 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function isAdmin() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && userDoc().data.role == 'admin';
+    }
+
+    function nonEmptyString(val) {
+      return val is string && val.size() > 0;
+    }
+
+    function validPricingMatchesBallboy(data) {
+      let ballboyPath = /databases/$(database)/documents/ballboys/$(data.ballboyId);
+      let ballboy = get(ballboyPath).data;
+      return data.durasi is int
+        && data.durasi >= 1
+        && data.durasi <= 8
+        && data.total is int
+        && data.dp is int
+        && data.sisa is int
+        && ballboy.aktif == true
+        && data.total == ballboy.tarifPerJam * data.durasi
+        && data.dp == math.round(data.total * 0.3)
+        && data.sisa == data.total - data.dp;
+    }
+
+    function onlyChangedKeys(allowedKeys) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(allowedKeys);
+    }
+
+    // ---------------- USERS ----------------
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+
+      // Registrasi mandiri wajib berperan 'pelanggan'
+      allow create: if isOwner(userId)
+        && request.resource.data.keys().hasOnly(['nama', 'noHp', 'role'])
+        && request.resource.data.keys().hasAll(['nama', 'noHp', 'role'])
+        && nonEmptyString(request.resource.data.nama)
+        && nonEmptyString(request.resource.data.noHp)
+        && request.resource.data.role == 'pelanggan';
+
+      // Pengguna hanya boleh mengubah nama dan noHp, TIDAK BOLEH mengubah role
+      allow update: if isOwner(userId)
+        && onlyChangedKeys(['nama', 'noHp'])
+        && request.resource.data.role == resource.data.role
+        && nonEmptyString(request.resource.data.nama)
+        && nonEmptyString(request.resource.data.noHp);
+
+      allow delete: if false;
+    }
+
+    // ---------------- BALLBOYS ----------------
+    match /ballboys/{ballboyId} {
+      allow read: if isSignedIn();
+
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly([
+          'nama', 'usia', 'keahlian', 'pengalaman', 'tarifPerJam', 'aktif'
+        ])
+        && nonEmptyString(request.resource.data.nama)
+        && request.resource.data.usia is int
+        && request.resource.data.usia >= 18
+        && nonEmptyString(request.resource.data.keahlian)
+        && nonEmptyString(request.resource.data.pengalaman)
+        && request.resource.data.tarifPerJam is int
+        && request.resource.data.tarifPerJam > 0
+        && request.resource.data.aktif is bool;
+
+      allow delete: if isAdmin();
+    }
+
+    // ---------------- BOOKINGS ----------------
+    match /bookings/{bookingId} {
+      // Pelanggan hanya dapat membaca pesanannya sendiri; admin membaca semua
+      allow read: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+
+      // Pelanggan membuat booking baru dengan validasi harga terhadap tarif ballboy
+      allow create: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.ballboyId is string
+        && nonEmptyString(request.resource.data.lokasi)
+        && request.resource.data.catatan is string
+        && request.resource.data.waktuMulai is timestamp
+        && request.resource.data.waktuMulai > request.time
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.status == 'Menunggu Konfirmasi'
+        && request.resource.data.namaPengirim == null
+        && request.resource.data.alasanPenolakan == null
+        && request.resource.data.pengembalianDp == null
+        && request.resource.data.metodePelunasan == null
+        && request.resource.data.keys().hasOnly([
+          'userId', 'ballboyId', 'waktuMulai', 'durasi', 'lokasi', 'catatan',
+          'total', 'dp', 'sisa', 'status', 'namaPengirim', 'alasanPenolakan',
+          'pengembalianDp', 'metodePelunasan', 'createdAt'
+        ])
+        && exists(/databases/$(database)/documents/ballboys/$(request.resource.data.ballboyId))
+        && validPricingMatchesBallboy(request.resource.data);
+
+      // Update oleh admin: boleh ubah status, alasan, pengembalianDp, metodePelunasan, jadwal (reschedule)
+      // Harga, userId, ballboyId, durasi, dan createdAt tetap tidak berubah.
+      allow update: if isAdmin()
+        && onlyChangedKeys([
+          'status', 'alasanPenolakan', 'pengembalianDp', 'metodePelunasan', 'waktuMulai'
+        ])
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.ballboyId == resource.data.ballboyId
+        && request.resource.data.durasi == resource.data.durasi
+        && request.resource.data.total == resource.data.total
+        && request.resource.data.dp == resource.data.dp
+        && request.resource.data.sisa == resource.data.sisa
+        && request.resource.data.status in [
+          'Menunggu Konfirmasi',
+          'Menunggu DP',
+          'Verifikasi DP',
+          'Terjadwal',
+          'Menunggu Pelunasan',
+          'Verifikasi Pelunasan',
+          'Selesai',
+          'Ditolak',
+          'Dibatalkan'
+        ]
+        && (
+          request.resource.data.waktuMulai == resource.data.waktuMulai
+          || request.resource.data.waktuMulai > request.time
+        );
+
+      // Update oleh pelanggan: hanya aksi yang diizinkan (tidak bisa ubah harga atau verifikasi pembayaran)
+      allow update: if isSignedIn()
+        && resource.data.userId == request.auth.uid
+        && (
+          // 1. Kirim bukti klaim pembayaran DP
+          (
+            resource.data.status == 'Menunggu DP'
+            && request.resource.data.status == 'Verifikasi DP'
+            && onlyChangedKeys(['status', 'namaPengirim', 'alasanPenolakan'])
+            && nonEmptyString(request.resource.data.namaPengirim)
+          )
+          // 2. Kirim klaim pelunasan sisa biaya
+          || (
+            resource.data.status == 'Menunggu Pelunasan'
+            && request.resource.data.status == 'Verifikasi Pelunasan'
+            && onlyChangedKeys(['status', 'alasanPenolakan'])
+          )
+          // 3. Batalkan pesanan sebelum pekerjaan selesai
+          || (
+            resource.data.status in [
+              'Menunggu Konfirmasi', 'Menunggu DP', 'Verifikasi DP', 'Terjadwal'
+            ]
+            && request.resource.data.status == 'Dibatalkan'
+            && onlyChangedKeys(['status', 'alasanPenolakan', 'pengembalianDp'])
+            && nonEmptyString(request.resource.data.alasanPenolakan)
+            && nonEmptyString(request.resource.data.pengembalianDp)
+          )
+        );
+
+      allow delete: if false;
+    }
+  }
+}
